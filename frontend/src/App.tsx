@@ -1,23 +1,26 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Auction, AuctionStats } from './types';
 import { MapView } from './components/MapView';
 import { AuctionCard } from './components/AuctionCard';
 import { AuctionDetail } from './components/AuctionDetail';
 import { FilterBar } from './components/FilterBar';
-import { Map, List, X, ExternalLink, ShieldCheck, Building, Info } from './components/Icons';
+import { Map, List, X, ExternalLink, ShieldCheck, Building, Info, ChevronLeft, ChevronRight } from './components/Icons';
 
 export const App: React.FC = () => {
   const [auctions, setAuctions] = useState<Auction[]>([]);
   const [selectedAuction, setSelectedAuction] = useState<Auction | null>(null);
   const [search, setSearch] = useState('');
   const [propertyType, setPropertyType] = useState('all');
+  const [dealType, setDealType] = useState<'all' | 'sale' | 'rent'>('sale');
   const [hideFractional, setHideFractional] = useState(true);
-  const [sortBy, setSortBy] = useState('end_asc');
+  const [minScoreOnly, setMinScoreOnly] = useState(false);
+  const [sortBy, setSortBy] = useState('score_desc');
   const [stats, setStats] = useState<AuctionStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [selectedPhoto, setSelectedPhoto] = useState<string | null>(null);
+  const [gallery, setGallery] = useState<{ photos: string[]; index: number } | null>(null);
   const [mobileTab, setMobileTab] = useState<'map' | 'list' | 'detail'>('map');
+  const [visibleCount, setVisibleCount] = useState(40);
 
   // Fetch Stats
   const fetchStats = async () => {
@@ -38,15 +41,18 @@ export const App: React.FC = () => {
     try {
       const params = new URLSearchParams();
       if (propertyType !== 'all') params.append('property_type', propertyType);
+      params.append('deal_type', dealType);
       params.append('hide_fractional', hideFractional ? 'true' : 'false');
+      if (minScoreOnly) params.append('min_score', '70');
       params.append('sort_by', sortBy);
       if (search.trim()) params.append('search', search.trim());
-      params.append('limit', '500');
+      params.append('limit', '1000');
 
       const res = await fetch(`/api/auctions?${params.toString()}`);
       if (res.ok) {
         const data = await res.json();
         setAuctions(data.items || []);
+        setVisibleCount(40);
       }
     } catch (e) {
       console.error('Failed to load auctions:', e);
@@ -64,30 +70,63 @@ export const App: React.FC = () => {
       fetchAuctions();
     }, 250);
     return () => clearTimeout(timer);
-  }, [propertyType, hideFractional, sortBy, search]);
+  }, [propertyType, dealType, hideFractional, minScoreOnly, sortBy, search]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
     try {
-      await fetch('/api/scrape?pages=5', { method: 'POST' });
+      await fetch('/api/scrape?pages=50', { method: 'POST' });
       setTimeout(() => {
         fetchAuctions();
         fetchStats();
         setIsRefreshing(false);
-      }, 4000);
+      }, 5000);
     } catch (e) {
       console.error('Refresh trigger failed:', e);
       setIsRefreshing(false);
     }
   };
 
-  const handleSelectAuction = (auction: Auction) => {
+  const handleOpenGallery = useCallback((photos: string[], index: number) => {
+    if (!photos || photos.length === 0) return;
+    setGallery({ photos, index: Math.max(0, Math.min(index, photos.length - 1)) });
+  }, []);
+
+  const handlePhotoClick = useCallback((photoUrl: string) => {
+    setGallery({ photos: [photoUrl], index: 0 });
+  }, []);
+
+  const handlePhotosLoaded = useCallback((auctionId: string, fullPhotos: string[]) => {
+    setAuctions((prev) =>
+      prev.map((a) => (a.auction_id === auctionId ? { ...a, photos: fullPhotos, photos_synced: 1 } : a))
+    );
+    setSelectedAuction((prev) =>
+      prev && prev.auction_id === auctionId ? { ...prev, photos: fullPhotos, photos_synced: 1 } : prev
+    );
+  }, []);
+
+  // Keyboard navigation inside full-screen photo lightbox
+  useEffect(() => {
+    if (!gallery) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGallery(null);
+      if (e.key === 'ArrowLeft' && gallery.photos.length > 1) {
+        setGallery((g) => (g ? { ...g, index: (g.index - 1 + g.photos.length) % g.photos.length } : null));
+      }
+      if (e.key === 'ArrowRight' && gallery.photos.length > 1) {
+        setGallery((g) => (g ? { ...g, index: (g.index + 1) % g.photos.length } : null));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [gallery]);
+
+  const handleSelectAuction = useCallback((auction: Auction) => {
     setSelectedAuction(auction);
     if (window.innerWidth < 1024) {
-      // On mobile, keep map or open detail
       setMobileTab('detail');
     }
-  };
+  }, []);
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
@@ -156,10 +195,16 @@ export const App: React.FC = () => {
         onSearchChange={setSearch}
         propertyType={propertyType}
         onPropertyTypeChange={setPropertyType}
+        dealType={dealType}
+        onDealTypeChange={setDealType}
+        saleCount={stats?.sale_count}
+        rentCount={stats?.rent_count}
         hideFractional={hideFractional}
         onToggleHideFractional={() => setHideFractional(!hideFractional)}
         sortBy={sortBy}
         onSortByChange={setSortBy}
+        minScoreOnly={minScoreOnly}
+        onToggleMinScoreOnly={() => setMinScoreOnly(!minScoreOnly)}
         totalCount={stats?.total_auctions || auctions.length}
         shownCount={auctions.length}
         isRefreshing={isRefreshing}
@@ -194,7 +239,7 @@ export const App: React.FC = () => {
                   auction={selectedAuction}
                   isSelected={true}
                   onSelect={() => setMobileTab('detail')}
-                  onPhotoClick={setSelectedPhoto}
+                  onPhotoClick={handlePhotoClick}
                 />
               </div>
             </div>
@@ -214,7 +259,8 @@ export const App: React.FC = () => {
               allAuctions={auctions}
               onSelectAuction={setSelectedAuction}
               onBack={() => setSelectedAuction(null)}
-              onPhotoClick={setSelectedPhoto}
+              onOpenGallery={handleOpenGallery}
+              onPhotosLoaded={handlePhotosLoaded}
             />
           ) : (
             /* Show List of Cards when no single auction is selected */
@@ -247,15 +293,25 @@ export const App: React.FC = () => {
                     </p>
                   </div>
                 ) : (
-                  auctions.map((auction) => (
-                    <AuctionCard
-                      key={auction.auction_id}
-                      auction={auction}
-                      isSelected={false}
-                      onSelect={(a) => handleSelectAuction(a)}
-                      onPhotoClick={setSelectedPhoto}
-                    />
-                  ))
+                  <>
+                    {auctions.slice(0, visibleCount).map((auction) => (
+                      <AuctionCard
+                        key={auction.auction_id}
+                        auction={auction}
+                        isSelected={false}
+                        onSelect={handleSelectAuction}
+                        onPhotoClick={handlePhotoClick}
+                      />
+                    ))}
+                    {auctions.length > visibleCount && (
+                      <button
+                        onClick={() => setVisibleCount((c) => c + 40)}
+                        className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-sky-300 transition"
+                      >
+                        Rodyti daugiau ({auctions.length - visibleCount} liko)
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </>
@@ -263,22 +319,52 @@ export const App: React.FC = () => {
         </div>
       </main>
 
-      {/* Photo Lightbox Modal */}
-      {selectedPhoto && (
+      {/* Full-Screen Photo Gallery Lightbox */}
+      {gallery && (
         <div 
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4"
-          onClick={() => setSelectedPhoto(null)}
+          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setGallery(null)}
         >
           <button
-            onClick={() => setSelectedPhoto(null)}
-            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-slate-800 text-white flex items-center justify-center hover:bg-slate-700 transition"
+            onClick={() => setGallery(null)}
+            className="absolute top-4 right-4 z-10 w-10 h-10 rounded-full bg-slate-800/90 text-white flex items-center justify-center hover:bg-slate-700 transition"
+            title="Uždaryti (Esc)"
           >
             <X className="w-6 h-6" />
           </button>
+
+          {gallery.photos.length > 1 && (
+            <>
+              <div className="absolute top-5 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-slate-900/90 border border-slate-700 text-xs font-mono text-white">
+                {gallery.index + 1} / {gallery.photos.length}
+              </div>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setGallery((g) => (g ? { ...g, index: (g.index - 1 + g.photos.length) % g.photos.length } : null));
+                }}
+                className="absolute left-4 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-full bg-slate-800/90 hover:bg-sky-600 text-white flex items-center justify-center transition shadow-xl border border-slate-700"
+                title="Ankstesnė nuotrauka (◄)"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setGallery((g) => (g ? { ...g, index: (g.index + 1) % g.photos.length } : null));
+                }}
+                className="absolute right-4 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-full bg-slate-800/90 hover:bg-sky-600 text-white flex items-center justify-center transition shadow-xl border border-slate-700"
+                title="Kita nuotrauka (►)"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+            </>
+          )}
+
           <img 
-            src={selectedPhoto} 
-            alt="Didelė nuotrauka" 
-            className="max-w-full max-h-[90vh] object-contain rounded-xl shadow-2xl border border-slate-700" 
+            src={gallery.photos[gallery.index]} 
+            alt={`Nuotrauka ${gallery.index + 1}`} 
+            className="max-w-full max-h-[88vh] object-contain rounded-xl shadow-2xl border border-slate-700" 
             onClick={(e) => e.stopPropagation()}
           />
         </div>

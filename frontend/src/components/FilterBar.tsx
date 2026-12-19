@@ -6,10 +6,16 @@ interface FilterBarProps {
   onSearchChange: (val: string) => void;
   propertyType: string;
   onPropertyTypeChange: (val: string) => void;
+  dealType: 'all' | 'sale' | 'rent';
+  onDealTypeChange: (val: 'all' | 'sale' | 'rent') => void;
+  saleCount?: number;
+  rentCount?: number;
   hideFractional: boolean;
   onToggleHideFractional: () => void;
   sortBy: string;
   onSortByChange: (val: string) => void;
+  minScoreOnly: boolean;
+  onToggleMinScoreOnly: () => void;
   totalCount: number;
   shownCount: number;
   isRefreshing: boolean;
@@ -21,10 +27,16 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   onSearchChange,
   propertyType,
   onPropertyTypeChange,
+  dealType,
+  onDealTypeChange,
+  saleCount,
+  rentCount,
   hideFractional,
   onToggleHideFractional,
   sortBy,
   onSortByChange,
+  minScoreOnly,
+  onToggleMinScoreOnly,
   totalCount,
   shownCount,
   isRefreshing,
@@ -69,12 +81,26 @@ export const FilterBar: React.FC<FilterBarProps> = ({
           <span className={`w-2 h-2 rounded-full ${hideFractional ? 'bg-sky-400 animate-pulse' : 'bg-slate-500'}`} />
         </button>
 
+        {/* Top Rated Filter Toggle */}
+        <button
+          onClick={onToggleMinScoreOnly}
+          className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-all shadow-sm ${
+            minScoreOnly
+              ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30'
+              : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750'
+          }`}
+          title="Rodyti tik aukšto įvertinimo objektus (70+ balų)"
+        >
+          <span>⭐ 70+</span>
+        </button>
+
         {/* Sort Select */}
         <select
           value={sortBy}
           onChange={(e) => onSortByChange(e.target.value)}
           className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-sky-500 cursor-pointer"
         >
+          <option value="score_desc">⭐ Geriausias įvertinimas</option>
           <option value="end_asc">⏳ Baigiasi greičiausiai</option>
           <option value="price_asc">💶 Kaina: nuo mažiausios</option>
           <option value="price_desc">💶 Kaina: nuo didžiausios</option>
@@ -93,9 +119,46 @@ export const FilterBar: React.FC<FilterBarProps> = ({
         </button>
       </div>
 
-      {/* Bottom row: Category Pills & Counter */}
+      {/* Bottom row: Deal Type (Pardavimas/Nuoma), Category Pills & Counter */}
       <div className="flex items-center justify-between gap-2 overflow-x-auto pb-0.5 no-scrollbar">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
+          {/* Deal Type Segmented Toggle */}
+          <div className="flex items-center bg-slate-800/90 p-0.5 rounded-lg border border-slate-700/70 flex-shrink-0">
+            <button
+              onClick={() => onDealTypeChange('sale')}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all whitespace-nowrap ${
+                dealType === 'sale'
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Pardavimas{saleCount !== undefined ? ` (${saleCount})` : ''}
+            </button>
+            <button
+              onClick={() => onDealTypeChange('rent')}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all whitespace-nowrap ${
+                dealType === 'rent'
+                  ? 'bg-cyan-600 text-white shadow'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Nuoma{rentCount !== undefined ? ` (${rentCount})` : ''}
+            </button>
+            <button
+              onClick={() => onDealTypeChange('all')}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all whitespace-nowrap ${
+                dealType === 'all'
+                  ? 'bg-slate-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Visi
+            </button>
+          </div>
+
+          <div className="h-5 w-px bg-slate-700/80 flex-shrink-0" />
+
+          <div className="flex items-center gap-1.5">
           {categories.map((cat) => {
             const Icon = cat.icon;
             const isActive = propertyType === cat.id;
@@ -114,6 +177,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
               </button>
             );
           })}
+          </div>
         </div>
 
         <div className="text-xs text-slate-400 whitespace-nowrap flex-shrink-0">

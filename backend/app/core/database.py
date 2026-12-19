@@ -51,6 +51,35 @@ def init_db():
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_auctions_coords ON auctions(latitude, longitude);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_auctions_end ON auctions(auction_end);")
 
+    # Migration-safe scoring columns
+    existing_cols = {row[1] for row in cursor.execute("PRAGMA table_info(auctions)").fetchall()}
+    scoring_cols = [
+        ("deal_type", "TEXT DEFAULT 'sale'"),
+        ("registration_end", "TEXT"),
+        ("deal_score", "INTEGER DEFAULT 50"),
+        ("score_label", "TEXT DEFAULT ''"),
+        ("score_reasons_json", "TEXT DEFAULT '[]'"),
+        ("area_value", "REAL"),
+        ("area_unit", "TEXT"),
+        ("price_per_unit", "REAL"),
+        ("area_benchmark", "REAL"),
+        ("price_vs_area_pct", "REAL"),
+        ("photos_synced", "INTEGER DEFAULT 0"),
+    ]
+    for col_name, col_def in scoring_cols:
+        if col_name not in existing_cols:
+            cursor.execute(f"ALTER TABLE auctions ADD COLUMN {col_name} {col_def};")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_auctions_score ON auctions(deal_score);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_auctions_deal_type ON auctions(deal_type);")
+    # Backfill deal_type from organizer_type for existing records
+    cursor.execute("""
+        UPDATE auctions
+        SET deal_type = CASE
+            WHEN lower(COALESCE(organizer_type, '')) LIKE '%nuom%' THEN 'rent'
+            ELSE 'sale'
+        END
+    """)
+
     # Geocoding cache table
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS address_cache (
@@ -74,22 +103,25 @@ def upsert_auction(auction_data: Dict[str, Any]) -> None:
 
     cursor.execute("""
     INSERT INTO auctions (
-        auction_id, auction_number, title, property_type, is_fractional,
+        auction_id, auction_number, title, property_type, deal_type, is_fractional,
         share_description, current_price, starting_price, currency,
         municipality, address_raw, address_formatted, latitude, longitude,
-        auction_start, auction_end, organizer_name, organizer_type,
+        auction_start, auction_end, registration_end, organizer_name, organizer_type,
         status, direct_url, photos_json, updated_at
     ) VALUES (
-        :auction_id, :auction_number, :title, :property_type, :is_fractional,
+        :auction_id, :auction_number, :title, :property_type, :deal_type, :is_fractional,
         :share_description, :current_price, :starting_price, :currency,
         :municipality, :address_raw, :address_formatted, :latitude, :longitude,
-        :auction_start, :auction_end, :organizer_name, :organizer_type,
+        :auction_start, :auction_end, :registration_end, :organizer_name, :organizer_type,
         :status, :direct_url, :photos_json, :updated_at
     )
     ON CONFLICT(auction_id) DO UPDATE SET
+        deal_type = excluded.deal_type,
         current_price = excluded.current_price,
         status = excluded.status,
+        auction_start = excluded.auction_start,
         auction_end = excluded.auction_end,
+        registration_end = excluded.registration_end,
         latitude = COALESCE(excluded.latitude, auctions.latitude),
         longitude = COALESCE(excluded.longitude, auctions.longitude),
         address_formatted = COALESCE(excluded.address_formatted, auctions.address_formatted),
@@ -97,6 +129,8 @@ def upsert_auction(auction_data: Dict[str, Any]) -> None:
         updated_at = :updated_at;
     """, {
         **auction_data,
+        "deal_type": auction_data.get("deal_type", "sale"),
+        "registration_end": auction_data.get("registration_end"),
         "photos_json": photos_json,
         "updated_at": now
     })

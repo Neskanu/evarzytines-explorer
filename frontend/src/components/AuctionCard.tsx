@@ -68,14 +68,38 @@ export const AuctionCard: React.FC<AuctionCardProps> = ({
         />
         <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-transparent to-transparent opacity-80" />
         
-        {/* Category Pill */}
-        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-900/85 backdrop-blur-md border border-slate-700/60 shadow">
-          {getIcon()}
-          <span>{getCategoryLabel()}</span>
+        {/* Category & Deal Type Pills */}
+        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 flex-wrap max-w-[65%]">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-900/85 backdrop-blur-md border border-slate-700/60 shadow">
+            {getIcon()}
+            <span>{getCategoryLabel()}</span>
+          </div>
+          {auction.deal_type === 'rent' ? (
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-cyan-500/25 text-cyan-200 border border-cyan-400/50 backdrop-blur-md shadow">
+              Nuoma
+            </span>
+          ) : (
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-900/80 text-slate-200 border border-slate-600/60 backdrop-blur-md shadow">
+              Pardavimas
+            </span>
+          )}
         </div>
 
-        {/* Fractional or Whole Badge */}
-        <div className="absolute top-2.5 right-2.5">
+        {/* Fractional or Whole Badge + Score */}
+        <div className="absolute top-2.5 right-2.5 flex flex-col items-end gap-1.5">
+          {auction.deal_score !== undefined && (
+            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border backdrop-blur-md shadow ${
+              auction.deal_score >= 80
+                ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50'
+                : auction.deal_score >= 65
+                ? 'bg-sky-500/25 text-sky-200 border-sky-400/50'
+                : auction.deal_score >= 50
+                ? 'bg-amber-500/25 text-amber-200 border-amber-400/50'
+                : 'bg-slate-800/80 text-slate-300 border-slate-600'
+            }`}>
+              ⭐ {auction.deal_score}/100
+            </span>
+          )}
           {auction.is_fractional ? (
             <span className="flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-500/40 backdrop-blur-md">
               <AlertTriangle className="w-3.5 h-3.5" />
@@ -92,8 +116,11 @@ export const AuctionCard: React.FC<AuctionCardProps> = ({
         {/* Price on Image Bottom */}
         <div className="absolute bottom-2.5 left-3 right-3 flex items-baseline justify-between">
           <div>
-            <div className="text-xl font-bold tracking-tight text-white drop-shadow">
-              {formatPrice(auction.current_price)}
+            <div className="text-xl font-bold tracking-tight text-white drop-shadow flex items-baseline gap-1.5">
+              <span>{formatPrice(auction.current_price)}</span>
+              {auction.deal_type === 'rent' && (
+                <span className="text-xs font-medium text-cyan-300">(nuoma)</span>
+              )}
             </div>
             {auction.starting_price && auction.starting_price !== auction.current_price && (
               <div className="text-xs text-slate-300 line-through">

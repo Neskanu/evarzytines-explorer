@@ -33,6 +33,10 @@ html, body, #root {
   background: #0f172a !important;
 }
 
+.leaflet-pane {
+  will-change: transform;
+}
+
 .leaflet-popup-content-wrapper {
   background: #1e293b !important;
   color: #f1f5f9 !important;

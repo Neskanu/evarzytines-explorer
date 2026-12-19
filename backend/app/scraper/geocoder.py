@@ -1,15 +1,17 @@
 import time
 import re
 import math
-import hashlib
 import httpx
 from typing import Optional, Tuple, Dict, Any, List
 from app.core.database import get_cached_coordinates, set_cached_coordinates
 from app.core.config import settings
 
+ARCGIS_URL = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates"
+PHOTON_URL = "https://photon.komoot.io/api/"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+LT_BBOX = "20.9,53.8,26.9,56.5"
 
-# Accurate centroid coordinates for all 60 Lithuanian Municipalities
+# Accurate centroid coordinates for all 60 Lithuanian Municipalities (used for validation & last-resort fallback)
 LT_MUNICIPALITY_CENTROIDS = {
     "akmenės": (56.2464, 22.7533),
     "alytaus m": (54.3963, 24.0414),
@@ -30,6 +32,7 @@ LT_MUNICIPALITY_CENTROIDS = {
     "kauno r": (54.8985, 23.9036),
     "kauno": (54.8985, 23.9036),
     "kazlų rūdos": (54.7497, 23.4939),
+    "rūdos": (54.7497, 23.4939),
     "kėdainių": (55.2889, 23.9786),
     "kelmės": (55.6322, 22.9344),
     "klaipėdos m": (55.7033, 21.1443),
@@ -52,6 +55,7 @@ LT_MUNICIPALITY_CENTROIDS = {
     "plungės": (55.9122, 21.8447),
     "prienų": (54.6333, 23.9483),
     "radviliškio": (55.8089, 23.5456),
+    "raseinių": (55.3814, 23.1233),
     "rietavo": (55.7236, 21.9317),
     "rokiškio": (55.9556, 25.5861),
     "skuodo": (56.2694, 21.5283),
@@ -78,109 +82,13 @@ LT_MUNICIPALITY_CENTROIDS = {
     "zarasų": (55.7333, 26.2483),
 }
 
-def normalize_lithuanian_settlement(raw_name: str) -> List[str]:
-    """
-    Generates nominative variants for Lithuanian settlement names in genitive.
-    e.g. 'Liepynų' -> ['Liepynai', 'Liepynys', 'Liepynų']
-         'Alsėdžių' -> ['Alsėdžiai', 'Alsėdžių']
-         'Virbalio' -> ['Virbalis', 'Virbalas', 'Virbalio']
-    """
-    if not raw_name:
-        return []
-    variants = [raw_name]
-    
-    # Specific known irregulars
-    irregulars = {
-        "linkmenų": "Linkmenys",
-        "alsėdžių": "Alsėdžiai",
-        "kaišiadorių": "Kaišiadorys",
-        "širvintų": "Širvintos",
-        "švenčionių": "Švenčionys",
-        "panevėžio": "Panevėžys",
-        "vilniaus": "Vilnius",
-        "kauno": "Kaunas",
-        "klaipėdos": "Klaipėda",
-        "šiaulių": "Šiauliai",
-        "alytaus": "Alytus",
-        "marijampolės": "Marijampolė",
-        "jurbarko": "Jurbarkas",
-        "biržų": "Biržai",
-        "trakų": "Trakai",
-        "telšių": "Telšiai",
-        "virbalio": "Virbalis",
-        "ventos": "Venta",
-        "pajevonio": "Pajevonys",
-        "keleriškių": "Keleriškiai",
-        "valčiūnų": "Valčiūnai",
-        "grabupių": "Grabupiai",
-        "skapiškio": "Skapiškis",
-        "kolainių": "Kolainiai",
-    }
-    low = raw_name.lower()
-    if low in irregulars:
-        variants.insert(0, irregulars[low])
-        return variants
-
-    # Rules for standard Lithuanian genitive suffixes:
-    if low.endswith("ių"):
-        base = raw_name[:-2]
-        variants.insert(0, base + "iai")
-    elif low.endswith("ų"):
-        base = raw_name[:-1]
-        variants.insert(0, base + "ai")
-        variants.insert(1, base + "ys")
-    elif low.endswith("io"):
-        base = raw_name[:-2]
-        variants.insert(0, base + "is")
-        variants.insert(1, base + "as")
-    elif low.endswith("ės"):
-        base = raw_name[:-2]
-        variants.insert(0, base + "ė")
-    elif low.endswith("os"):
-        base = raw_name[:-2]
-        variants.insert(0, base + "a")
-
-    return list(dict.fromkeys(variants))
-
-def extract_address_components(raw_address: str, municipality: str = "") -> Dict[str, Any]:
-    raw = raw_address.strip() if raw_address else ""
-    muni = municipality.strip() if municipality else ""
-
-    # Clean apartment numbers: "8-3" -> "8"
-    cleaned = re.sub(r'(\d+)\s*-\s*\d+', r'\1', raw)
-
-    # Street & House (e.g. 'Skardžio g. 44A', 'Vyšnių g. 16')
-    street_and_house = ""
-    street_clean_no_letter = ""
-    street_match = re.search(r'([A-ZĄČĘĖĮŠŲŪŽ][a-ząčęėįšųūž\.\s\-]+(?:g\.|pr\.|al\.|kelias|plentas)\s*\d+[A-Za-z]?)', cleaned)
-    if street_match:
-        street_and_house = street_match.group(1).strip()
-        # Also version without sub-letter: '44A' -> '44'
-        street_clean_no_letter = re.sub(r'(\d+)[A-Za-z]', r'\1', street_and_house)
-
-    # Settlement
-    settlement_raw = ""
-    settlement_match = re.search(r'([A-ZĄČĘĖĮŠŲŪŽ][a-ząčęėįšųūž]+)\s+(?:m\.|k\.|mstl\.)', cleaned)
-    if settlement_match:
-        cand = settlement_match.group(1)
-        # Avoid matching municipality descriptor like 'Vilniaus r.'
-        if "sav" not in cleaned[settlement_match.end():settlement_match.end()+10].lower():
-            settlement_raw = cand
-
-    # Municipality
-    if not muni:
-        muni_match = re.search(r'([A-ZĄČĘĖĮŠŲŪŽ][a-ząčęėįšųūž]+(?:\s+[mkr]\.)?\s*sav\.?)', cleaned)
-        if muni_match:
-            muni = muni_match.group(1)
-
-    return {
-        "raw": raw,
-        "municipality": muni,
-        "settlement_raw": settlement_raw,
-        "settlement_variants": normalize_lithuanian_settlement(settlement_raw),
-        "street_and_house": street_and_house,
-        "street_clean_no_letter": street_clean_no_letter,
-    }
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
 
 def get_municipality_centroid(municipality: str) -> Optional[Tuple[float, float, str]]:
     if not municipality:
@@ -191,138 +99,150 @@ def get_municipality_centroid(municipality: str) -> Optional[Tuple[float, float,
             return coords[0], coords[1], f"{municipality} (Savivaldybės centras)"
     return None
 
-def query_nominatim(query_str: str) -> Optional[Tuple[float, float, str, str]]:
+def is_within_municipality(lat: float, lon: float, municipality: str, max_km: float = 55.0) -> bool:
+    if not (53.85 <= lat <= 56.50 and 20.90 <= lon <= 26.85):
+        return False
+    centroid = get_municipality_centroid(municipality)
+    if not centroid:
+        return True
+    return haversine_km(lat, lon, centroid[0], centroid[1]) <= max_km
+
+def query_arcgis(address_str: str, expected_muni: str = "", client: Optional[httpx.Client] = None) -> Optional[Tuple[float, float, str]]:
     """
-    Executes Nominatim lookup and extracts:
-    (lat, lon, formatted_display_name, postcode)
+    Primary geocoder: ArcGIS World Geocoding Service restricted to Lithuania (LTU).
+    Natively understands Lithuanian Address Register format (genitive case, k./mstl./m., apartment numbers).
     """
-    try:
-        headers = {"User-Agent": settings.NOMINATIM_USER_AGENT}
-        params = {
-            "q": query_str,
-            "format": "json",
-            "countrycodes": "lt",
-            "limit": 1,
-            "addressdetails": 1
-        }
-        with httpx.Client(timeout=4.0) as client:
-            resp = client.get(NOMINATIM_URL, params=params, headers=headers)
-            if resp.status_code == 200:
-                data = resp.json()
-                if data:
-                    lat = float(data[0]["lat"])
-                    lon = float(data[0]["lon"])
-                    display_name = data[0].get("display_name", query_str)
-                    postcode = data[0].get("address", {}).get("postcode", "")
-                    return lat, lon, display_name, postcode
-            time.sleep(0.3)
-    except Exception as e:
-        safe_msg = f"[Geocoder] Nominatim error for '{query_str}': {e}".encode('ascii', 'replace').decode('ascii')
-        print(safe_msg)
-    return None
+    if not address_str:
+        return None
 
-def apply_deterministic_jitter(lat: float, lon: float, seed_str: str, radius_meters: float = 40.0) -> Tuple[float, float]:
+    def _do_req(c: httpx.Client):
+        for attempt in range(2):
+            try:
+                resp = c.get(
+                    ARCGIS_URL,
+                    params={
+                        "SingleLine": address_str,
+                        "sourceCountry": "LTU",
+                        "f": "json",
+                        "maxLocations": 3,
+                        "outFields": "Match_addr,Addr_type,Postal",
+                    },
+                )
+                if resp.status_code in (429, 503):
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                if resp.status_code != 200:
+                    return None
+                cands = resp.json().get("candidates", [])
+                for cand in cands:
+                    score = cand.get("score", 0)
+                    if score < 70:
+                        continue
+                    loc = cand.get("location", {})
+                    lat = float(loc.get("y", 0))
+                    lon = float(loc.get("x", 0))
+                    if expected_muni and not is_within_municipality(lat, lon, expected_muni, max_km=55.0):
+                        continue
+                    attr = cand.get("attributes", {})
+                    match_addr = attr.get("Match_addr") or cand.get("address") or address_str
+                    postal = attr.get("Postal") or ""
+                    if postal and f"LT-{postal}" not in match_addr and postal not in match_addr:
+                        match_addr = f"LT-{postal} {match_addr}"
+                    return round(lat, 6), round(lon, 6), match_addr
+                return None
+            except Exception:
+                time.sleep(0.25)
+        return None
+
+    if client is not None:
+        return _do_req(client)
+    with httpx.Client(timeout=8.0) as c:
+        return _do_req(c)
+
+def query_photon(query_str: str, expected_muni: str = "", client: Optional[httpx.Client] = None) -> Optional[Tuple[float, float, str]]:
+    def _do_req(c: httpx.Client):
+        try:
+            resp = c.get(PHOTON_URL, params={"q": query_str, "limit": 3, "bbox": LT_BBOX})
+            if resp.status_code != 200:
+                return None
+            for f in resp.json().get("features", []):
+                lon, lat = f["geometry"]["coordinates"]
+                if expected_muni and not is_within_municipality(lat, lon, expected_muni, max_km=55.0):
+                    continue
+                p = f.get("properties", {})
+                parts = [p.get("street", ""), p.get("housenumber", ""), p.get("city") or p.get("name") or "", p.get("county") or ""]
+                disp = ", ".join([x for x in parts if x])
+                return round(float(lat), 6), round(float(lon), 6), disp or query_str
+        except Exception:
+            pass
+        return None
+
+    if client is not None:
+        return _do_req(client)
+    with httpx.Client(timeout=5.0, headers={"User-Agent": settings.NOMINATIM_USER_AGENT}) as c:
+        return _do_req(c)
+
+def geocode_address(
+    raw_address: str,
+    municipality: str = "",
+    item_id: str = "",
+    use_cache: bool = True,
+    client: Optional[httpx.Client] = None,
+) -> Tuple[Optional[float], Optional[float], str]:
     """
-    Applies a small deterministic offset (~20-50m) so multiple co-located listings
-    don't occlude each other on the map.
+    High-accuracy Lithuanian geocoder:
+    1. ArcGIS LTU (exact building/subaddress/village from Lithuanian Address Register)
+    2. ArcGIS LTU without apartment number if first missed
+    3. Photon OSM fallback
+    4. Strict Municipality Centroid fallback
     """
-    h = int(hashlib.md5(seed_str.encode()).hexdigest(), 16)
-    angle = (h % 360) * (math.pi / 180.0)
-    dist = 10.0 + ((h >> 8) % int(radius_meters))
-    
-    # 1 degree latitude ~ 111,111 meters
-    delta_lat = (dist * math.cos(angle)) / 111111.0
-    delta_lon = (dist * math.sin(angle)) / (111111.0 * math.cos(math.radians(lat)))
-    
-    return round(lat + delta_lat, 6), round(lon + delta_lon, 6)
+    raw = (raw_address or "").strip()
+    muni = (municipality or "").strip()
 
-def geocode_address(raw_address: str, municipality: str = "", item_id: str = "") -> Tuple[Optional[float], Optional[float], str]:
-    """
-    Multi-tier intelligent Lithuanian geocoder with declension normalization,
-    postal code extraction, and co-location anti-stacking jitter.
-    """
-    if not raw_address and not municipality:
-        return 54.6872, 25.2797, "Lietuva"
+    if "kazlų rūdos" in raw.lower():
+        muni = "Kazlų Rūdos sav."
+    if not muni and raw:
+        m = re.search(r'((?:Kazlų\s+)?[A-ZĄČĘĖĮŠŲŪŽ][a-ząčęėįšųūž]+(?:\s+[mkr]\.)?\s*sav\.?)', raw)
+        if m:
+            muni = m.group(1)
 
-    cache_key = f"{raw_address} | {municipality}".strip().lower()
-    cached = get_cached_coordinates(cache_key)
-    if cached and cached["latitude"] is not None and cached["longitude"] is not None:
-        lat, lon = cached["latitude"], cached["longitude"]
-        if item_id:
-            lat, lon = apply_deterministic_jitter(lat, lon, item_id, radius_meters=35.0)
-        return lat, lon, cached["display_name"] or raw_address
+    if not raw and not muni:
+        return 55.1694, 23.8813, "Lietuva"
 
-    comp = extract_address_components(raw_address, municipality)
-    muni = comp["municipality"] or municipality
-    clean_muni = muni.replace("sav.", "").replace("savivaldybė", "").strip()
-    streets = [comp["street_and_house"], comp["street_clean_no_letter"]] if comp["street_clean_no_letter"] else [comp["street_and_house"]]
-    streets = [s for s in streets if s]
-    settlements = comp["settlement_variants"]
+    cache_key = f"{raw} | {muni}".strip().lower()
+    if use_cache:
+        cached = get_cached_coordinates(cache_key)
+        if cached and cached["latitude"] is not None and cached["longitude"] is not None:
+            disp = cached["display_name"] or raw
+            if "Savivaldybės centras" not in disp and "(Lietuva)" not in disp:
+                return cached["latitude"], cached["longitude"], disp
 
-    result = None
-    postcode = ""
+    # 1. ArcGIS direct full raw address (best accuracy for Lithuanian Address Register format)
+    res = query_arcgis(raw or muni, expected_muni=muni, client=client)
 
-    # Tier 1: Street + Normalized Settlement + Municipality
-    for st in streets:
-        for stl in settlements:
-            q = f"{st}, {stl}, {clean_muni}, Lietuva"
-            res = query_nominatim(q)
-            if res:
-                result = (res[0], res[1], res[2])
-                postcode = res[3]
-                break
-        if result:
-            break
+    # 2. If apartment number or trailing notes caused miss, strip apartment "-12" and retry ArcGIS
+    if not res and raw:
+        cleaned = re.sub(r'(\d+[A-Za-z]?)\s*-\s*\d+', r'\1', raw)
+        if cleaned != raw:
+            res = query_arcgis(cleaned, expected_muni=muni, client=client)
 
-    # Tier 2: Street + Normalized Settlement
-    if not result:
-        for st in streets:
-            for stl in settlements:
-                q = f"{st}, {stl}, Lietuva"
-                res = query_nominatim(q)
-                if res:
-                    result = (res[0], res[1], res[2])
-                    postcode = res[3]
-                    break
-            if result:
-                break
+    # 3. Photon fallback
+    if not res and raw:
+        res = query_photon(f"{raw}, Lietuva", expected_muni=muni, client=client)
 
-    # Tier 3: Normalized Settlement + Municipality (Village/Town centroid!)
-    if not result:
-        for stl in settlements:
-            q = f"{stl}, {clean_muni}, Lietuva" if clean_muni else f"{stl}, Lietuva"
-            res = query_nominatim(q)
-            if res:
-                result = (res[0], res[1], res[2])
-                postcode = res[3]
-                break
+    # 4. Strict Municipality Centroid fallback
+    is_fallback = False
+    if not res and muni:
+        res = get_municipality_centroid(muni)
+        is_fallback = True
 
-    # Tier 4: Municipality Centroid fallback (STRICT)
-    if not result and muni:
-        m_res = get_municipality_centroid(muni)
-        if m_res:
-            result = m_res
-
-    # Tier 5: Clean raw address fallback
-    if not result and raw_address:
-        clean_raw = re.sub(r'(\d+)\s*-\s*\d+', r'\1', raw_address)
-        res = query_nominatim(f"{clean_raw}, Lietuva")
-        if res:
-            result = (res[0], res[1], res[2])
-            postcode = res[3]
-
-    if not result:
-        lat, lon, display_name = 55.1694, 23.8813, f"{muni or raw_address} (Lietuva)"
+    if not res:
+        lat, lon, display_name = 55.1694, 23.8813, f"{muni or raw} (Lietuva)"
+        is_fallback = True
     else:
-        lat, lon, display_name = result
-        if postcode and f"LT-{postcode}" not in display_name:
-            display_name = f"LT-{postcode} {display_name}"
+        lat, lon, display_name = res
 
-    # Cache original base coords
-    set_cached_coordinates(cache_key, lat, lon, display_name)
+    if not is_fallback:
+        set_cached_coordinates(cache_key, lat, lon, display_name)
 
-    # Apply gentle anti-stacking jitter if item_id provided
-    if item_id:
-        lat, lon = apply_deterministic_jitter(lat, lon, item_id, radius_meters=35.0)
-
-    return lat, lon, display_name
+    return round(lat, 6), round(lon, 6), display_name

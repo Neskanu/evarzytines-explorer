@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Auction } from '../types';
 import { 
   ArrowLeft, ExternalLink, MapPin, Calendar, Clock, 
@@ -11,7 +11,8 @@ interface AuctionDetailProps {
   allAuctions: Auction[];
   onSelectAuction: (auction: Auction) => void;
   onBack: () => void;
-  onPhotoClick: (photo: string) => void;
+  onOpenGallery: (photos: string[], index: number) => void;
+  onPhotosLoaded?: (auctionId: string, photos: string[]) => void;
 }
 
 export const AuctionDetail: React.FC<AuctionDetailProps> = ({
@@ -19,8 +20,46 @@ export const AuctionDetail: React.FC<AuctionDetailProps> = ({
   allAuctions,
   onSelectAuction,
   onBack,
-  onPhotoClick,
+  onOpenGallery,
+  onPhotosLoaded,
 }) => {
+  const [photos, setPhotos] = useState<string[]>(auction.photos || []);
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+  const [loadingPhotos, setLoadingPhotos] = useState(false);
+
+  // Sync local photos when auction changes & lazily fetch ALL photos from evarzytynes.lt
+  useEffect(() => {
+    setPhotos(auction.photos || []);
+    setActivePhotoIdx(0);
+
+    if (auction.photos_synced) {
+      setLoadingPhotos(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingPhotos(true);
+    fetch(`/api/auctions/${encodeURIComponent(auction.auction_id)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const fullPhotos: string[] = Array.isArray(data.photos) && data.photos.length > 0
+          ? data.photos
+          : (auction.photos || []);
+        setPhotos(fullPhotos);
+        if (onPhotosLoaded) {
+          onPhotosLoaded(auction.auction_id, fullPhotos);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingPhotos(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [auction.auction_id]);
   // Find all auctions sharing approximately the same location (within ~150 meters)
   const coLocatedAuctions = useMemo(() => {
     if (!auction.latitude || !auction.longitude) return [auction];
@@ -83,9 +122,21 @@ export const AuctionDetail: React.FC<AuctionDetailProps> = ({
     return `${val.toLocaleString('lt-LT')} €`;
   };
 
-  const mainPhoto = auction.photos && auction.photos.length > 0 
-    ? auction.photos[0] 
+  const mainPhoto = photos.length > 0
+    ? photos[Math.min(activePhotoIdx, photos.length - 1)]
     : 'https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=800&q=80';
+
+  const handlePrevPhoto = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (photos.length <= 1) return;
+    setActivePhotoIdx((idx) => (idx - 1 + photos.length) % photos.length);
+  };
+
+  const handleNextPhoto = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (photos.length <= 1) return;
+    setActivePhotoIdx((idx) => (idx + 1) % photos.length);
+  };
 
   const googleMapsUrl = auction.latitude && auction.longitude 
     ? `https://www.google.com/maps/search/?api=1&query=${auction.latitude},${auction.longitude}` 
@@ -172,20 +223,65 @@ export const AuctionDetail: React.FC<AuctionDetailProps> = ({
           </div>
         )}
 
-        {/* Main Photo with Lightbox */}
+        {/* Main Photo with Gallery Arrows & Lightbox */}
         <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 shadow-xl group">
           <img
             src={mainPhoto}
             alt={auction.title}
-            onClick={() => onPhotoClick(mainPhoto)}
+            onClick={() => onOpenGallery(photos.length > 0 ? photos : [mainPhoto], activePhotoIdx)}
             className="w-full h-56 sm:h-64 object-cover cursor-pointer transition-transform duration-300 group-hover:scale-105"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent opacity-80 pointer-events-none" />
 
+          {/* Prev / Next Photo Arrows */}
+          {photos.length > 1 && (
+            <>
+              <button
+                onClick={handlePrevPhoto}
+                className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-slate-950/75 hover:bg-sky-600 text-white border border-slate-700/80 flex items-center justify-center transition shadow-lg"
+                title="Ankstesnė nuotrauka"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                onClick={handleNextPhoto}
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-slate-950/75 hover:bg-sky-600 text-white border border-slate-700/80 flex items-center justify-center transition shadow-lg"
+                title="Kita nuotrauka"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </>
+          )}
+
+          {/* Photo Counter / Loading Pill */}
+          <div className="absolute bottom-3 right-3 flex items-center gap-1.5">
+            {loadingPhotos && (
+              <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-900/90 text-sky-300 border border-slate-700">
+                Kraunamos foto...
+              </span>
+            )}
+            {photos.length > 1 && (
+              <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-slate-900/90 text-white border border-slate-700">
+                {activePhotoIdx + 1} / {photos.length}
+              </span>
+            )}
+          </div>
+
           {/* Badges on Photo */}
-          <div className="absolute top-3 left-3 flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-slate-900/90 backdrop-blur-md border border-slate-700 shadow">
-            {getIcon(auction.property_type)}
-            <span>{getCategoryLabel(auction.property_type)}</span>
+          <div className="absolute top-3 left-3 flex items-center gap-1.5 flex-wrap max-w-[65%]">
+            <div className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-slate-900/90 backdrop-blur-md border border-slate-700 shadow">
+              {getIcon(auction.property_type)}
+              <span>{getCategoryLabel(auction.property_type)}</span>
+            </div>
+            {auction.deal_type === 'rent' ? (
+              <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-cyan-500/25 text-cyan-200 border border-cyan-400/50 backdrop-blur-md shadow">
+                Nuoma
+              </span>
+            ) : (
+              <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-900/85 text-slate-200 border border-slate-600/70 backdrop-blur-md shadow">
+                Pardavimas
+              </span>
+            )}
           </div>
 
           <div className="absolute top-3 right-3">
@@ -224,15 +320,21 @@ export const AuctionDetail: React.FC<AuctionDetailProps> = ({
         </div>
 
         {/* Thumbnail Gallery */}
-        {auction.photos && auction.photos.length > 1 && (
+        {photos.length > 1 && (
           <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-            {auction.photos.map((p, idx) => (
+            {photos.map((p, idx) => (
               <img
-                key={idx}
+                key={`${p}-${idx}`}
                 src={p}
                 alt={`Nuotrauka ${idx + 1}`}
-                onClick={() => onPhotoClick(p)}
-                className="w-16 h-16 rounded-xl object-cover cursor-pointer border border-slate-700 hover:border-sky-500 transition-all flex-shrink-0"
+                onClick={() => setActivePhotoIdx(idx)}
+                onDoubleClick={() => onOpenGallery(photos, idx)}
+                className={`w-16 h-16 rounded-xl object-cover cursor-pointer border-2 transition-all flex-shrink-0 ${
+                  idx === activePhotoIdx
+                    ? 'border-sky-500 scale-105 shadow-md shadow-sky-500/30'
+                    : 'border-slate-700 opacity-75 hover:opacity-100 hover:border-slate-500'
+                }`}
+                loading="lazy"
               />
             ))}
           </div>
@@ -249,8 +351,80 @@ export const AuctionDetail: React.FC<AuctionDetailProps> = ({
           </div>
         </div>
 
+        {/* NT Rating / Scoring System Card */}
+        {auction.deal_score !== undefined && (
+          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-bold text-white">⭐ NT Įvertinimas</span>
+                <span className="text-xs px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-slate-300">
+                  {auction.score_label || 'Įvertinta'}
+                </span>
+              </div>
+              <span className={`text-lg font-extrabold ${
+                auction.deal_score >= 80 ? 'text-emerald-400'
+                : auction.deal_score >= 65 ? 'text-sky-400'
+                : auction.deal_score >= 50 ? 'text-amber-400'
+                : 'text-rose-400'
+              }`}>
+                {auction.deal_score} / 100
+              </span>
+            </div>
+
+            {/* Progress Bar */}
+            <div className="w-full h-2 rounded-full bg-slate-950 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  auction.deal_score >= 80 ? 'bg-emerald-500'
+                  : auction.deal_score >= 65 ? 'bg-sky-500'
+                  : auction.deal_score >= 50 ? 'bg-amber-500'
+                  : 'bg-rose-500'
+                }`}
+                style={{ width: `${auction.deal_score}%` }}
+              />
+            </div>
+
+            {/* Price vs Area Benchmark */}
+            {(auction.price_per_unit || auction.area_benchmark) && (
+              <div className="grid grid-cols-2 gap-2 text-xs pt-1">
+                <div className="bg-slate-900/70 rounded-lg p-2.5 border border-slate-800">
+                  <span className="text-slate-400 block">Objekto kaina už {auction.area_unit || 'vnt.'}</span>
+                  <span className="font-bold text-white">
+                    {auction.price_per_unit ? `${auction.price_per_unit.toLocaleString('lt-LT')} €/${auction.area_unit || 'vnt.'}` : '—'}
+                  </span>
+                </div>
+                <div className="bg-slate-900/70 rounded-lg p-2.5 border border-slate-800">
+                  <span className="text-slate-400 block">Vietovės vidurkis / orientyras</span>
+                  <span className="font-bold text-sky-300">
+                    {auction.area_benchmark ? `${auction.area_benchmark.toLocaleString('lt-LT')} €/${auction.area_unit || 'vnt.'}` : '—'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Reasons / Pros & Cons */}
+            {auction.score_reasons && auction.score_reasons.length > 0 && (
+              <ul className="space-y-1 text-xs text-slate-300 pt-1">
+                {auction.score_reasons.map((reason, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <span className="text-sky-400 mt-0.5">•</span>
+                    <span>{reason}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
         {/* Key Attributes Grid */}
         <div className="grid grid-cols-2 gap-2.5 text-xs">
+          <div className="bg-slate-800/50 border border-slate-800/80 rounded-xl p-3">
+            <span className="text-slate-400 block mb-1">Aukciono tipas</span>
+            <span className={`font-semibold ${auction.deal_type === 'rent' ? 'text-cyan-400' : 'text-sky-400'}`}>
+              {auction.deal_type === 'rent' ? 'Nuomos konkursas' : 'Pardavimo aukcionas'}
+            </span>
+          </div>
+
           <div className="bg-slate-800/50 border border-slate-800/80 rounded-xl p-3">
             <span className="text-slate-400 block mb-1">Nuosavybės tipas</span>
             <span className={`font-semibold ${auction.is_fractional ? 'text-amber-400' : 'text-emerald-400'}`}>
